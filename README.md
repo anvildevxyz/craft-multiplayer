@@ -33,7 +33,7 @@ The package is not on Packagist. Add this repository as a Composer repository. R
 
 ```bash
 composer config repositories.multiplayer vcs https://github.com/anvildevxyz/craft-multiplayer
-composer require anvildev/craft-multiplayer:dev-main
+composer require anvildev/craft-multiplayer:^1.0.0-beta.1
 php craft plugin/install multiplayer
 ```
 
