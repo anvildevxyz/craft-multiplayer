@@ -29,10 +29,9 @@ After these five steps, two users edit one entry together.
 
 ### 1. Install
 
-The package is not on Packagist. Add this repository as a Composer repository. Run these commands in the Craft project (with DDEV, put `ddev` before `composer` and `ddev exec` before `php`):
+Run these commands in the Craft project (with DDEV, put `ddev` before `composer` and `ddev exec` before `php`):
 
 ```bash
-composer config repositories.multiplayer vcs https://github.com/anvildevxyz/craft-multiplayer
 composer require anvildev/craft-multiplayer:^1.0.0-beta.1
 php craft plugin/install multiplayer
 ```
