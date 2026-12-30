@@ -6,6 +6,12 @@ When you tag a release, change "Unreleased" in its heading to the date (YYYY-MM-
 What goes into an entry: see CONTRIBUTING.md, "Changes".
 -->
 
+## 1.0.0-beta.3 - 2026-12-30
+
+### Changed
+
+- The plugin icon has the design of the other anvildev plugins.
+
 ## 1.0.0-beta.2 - 2026-12-30
 
 ### Changed
