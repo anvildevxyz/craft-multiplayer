@@ -6,6 +6,12 @@ When you tag a release, change "Unreleased" in its heading to the date (YYYY-MM-
 What goes into an entry: see CONTRIBUTING.md, "Changes".
 -->
 
+## 1.0.0-beta.4 - 2026-12-30
+
+### Changed
+
+- The plugin is tested with Craft 6.0.0-beta.7. The connection check shows no version warning for it.
+
 ## 1.0.0-beta.3 - 2026-12-30
 
 ### Changed

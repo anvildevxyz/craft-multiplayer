@@ -38,7 +38,7 @@ class Diagnostics
      * it can work.
      */
     public const array TESTED = [
-        'craftcms/cms' => '6.0.0-beta.4',
+        'craftcms/cms' => '6.0.0-beta.4 || 6.0.0-beta.7',
         'craftcms/ckeditor' => '6.0.0-beta.4',
     ];
 
