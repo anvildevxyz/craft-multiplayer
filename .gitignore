@@ -1,0 +1,12 @@
+node_modules/
+.DS_Store
+/vendor/
+# Copied from vendor/craftcms/ckeditor by tests/binding/setup.mjs (GPL bundle, not ours to commit)
+tests/binding/ckeditor5.js
+tests/binding/ckeditor5.css
+# Build output of `npm run binding:build`
+tests/binding/binding.bundle.js
+/composer.lock
+/.phpunit.cache/
+# A local copy of phpunit.xml, for example with another test database
+/phpunit.local.xml

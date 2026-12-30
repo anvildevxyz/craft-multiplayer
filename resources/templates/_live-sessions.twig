@@ -1,0 +1,104 @@
+{# The Live sessions utility (src/Utilities/LiveSessions.php). v-pre: Craft compiles utility HTML as a Vue
+   template, and names and titles must stay text. The moderator actions are forms that post to the
+   ModerationController and come back here; the plugin's loader asks for the confirmation in
+   data-mp-confirm (resources/js/loader.js). #}
+{% macro action(path, room, label, confirm, userId) %}
+  <form method="post" action="{{ actionUrl(path) }}" data-mp-confirm="{{ confirm }}" class="inline-block">
+    {{ csrfInput() }}
+    <input type="hidden" name="room" value="{{ room }}">
+    {% if userId %}<input type="hidden" name="userId" value="{{ userId }}">{% endif %}
+    <craft-button type="submit" size="small">{{ label }}</craft-button>
+  </form>
+{% endmacro %}
+<div class="grid gap-8" v-pre>
+  {% if result %}
+    <craft-callout variant="{{ result[0] }}" data-result>{{ result[1] }}</craft-callout>
+  {% endif %}
+  <div>
+    <table class="cp-table cp-table--aligned">
+      <tbody>
+        <tr>
+          <th class="light">{{ 'Active rooms'|t('multiplayer') }}</th>
+          <td data-rooms>{{ rooms|length }}</td>
+        </tr>
+        <tr>
+          <th class="light">{{ 'Transport'|t('multiplayer') }}</th>
+          <td>{{ transport }}</td>
+        </tr>
+        <tr>
+          <th class="light">{{ 'Relay requests in the last minute'|t('multiplayer') }}</th>
+          <td data-relay-load>{{ relayLoad }}</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  {% if estimated %}
+    <craft-callout variant="warning">
+      {{ 'The broadcaster did not tell its members. The WebSocket members come from the joins of the last {minutes} minutes: a user who left early can still show.'|t('multiplayer', { minutes: recentMinutes }) }}
+    </craft-callout>
+  {% endif %}
+
+  <div>
+    <h2 class="cp-h2 mb-3">{{ 'Rooms'|t('multiplayer') }}</h2>
+    {% if rooms is empty %}
+      <p class="light">{{ 'No live sessions now.'|t('multiplayer') }}</p>
+    {% else %}
+      {# Craft's tables give each column the same width and cut the text. This table sizes its columns to
+         their content: a member is one line, and only a long title wraps. The title has a box with a
+         minimum width: without it, the member lines take the width and a short title wraps too. Inline
+         styles: Craft's stylesheet does not have each utility class. #}
+      <table class="cp-table cp-table--aligned" style="table-layout: auto">
+        <thead>
+          <tr>
+            <th>{{ 'Element'|t('multiplayer') }}</th>
+            <th>{{ 'Kind'|t('multiplayer') }}</th>
+            <th>{{ 'Site'|t('multiplayer') }}</th>
+            <th>{{ 'Members'|t('multiplayer') }}</th>
+            <th>{{ 'Last seen'|t('multiplayer') }}</th>
+            <th><span class="visually-hidden">{{ 'Actions'|t('multiplayer') }}</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for room in rooms %}
+            <tr data-room="{{ room.room }}">
+              <td style="white-space: normal">
+                <span style="display: inline-block; min-width: 16rem">
+                  {% if room.url %}
+                    <a href="{{ room.url }}">{{ room.title }}</a>
+                  {% else %}
+                    {{ room.title ?? room.room }}
+                  {% endif %}
+                </span>
+              </td>
+              <td>{{ room.kind }}</td>
+              <td>{{ room.site ?? '–' }}</td>
+              <td>
+                <ul>
+                  {% for member in room.members %}
+                    {% set name = member.name ?? ('User {id}'|t('multiplayer', { id: member.id })) %}
+                    <li data-member="{{ member.id }}" class="flex items-center gap-x-2">
+                      <span>{{ name }}</span>
+                      <span class="light">
+                        ({{ member.role }}, {{ member.transports|join(', ') }}{{ member.ago ? ', ' ~ member.ago }})
+                      </span>
+                      {% if member.canRemove %}
+                        {{ _self.action('multiplayer/rooms/remove', room.room, 'Remove'|t('multiplayer'), 'Remove {name} from the live session? {name} keeps their content and cannot join this room again for some time.'|t('multiplayer', { name: name }), member.id) }}
+                      {% endif %}
+                    </li>
+                  {% endfor %}
+                </ul>
+              </td>
+              <td>{{ room.ago ?? '–' }}</td>
+              <td>
+                {% if room.canEnd %}
+                  {{ _self.action('multiplayer/rooms/end', room.room, 'End session'|t('multiplayer'), 'End the live session for everyone in this room? Each member keeps their content and edits alone.'|t('multiplayer')) }}
+                {% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% endif %}
+  </div>
+</div>

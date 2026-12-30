@@ -1,0 +1,449 @@
+<!doctype html><html><head><meta charset="utf-8"></head>
+<body><div id="a"></div><div id="b"></div>
+<script type="module">
+// Fixed two-editor cases for the binding (cases.mjs runs them). Each case: A and B start from the same
+// content, both edit before they receive the other's update, then the updates cross.
+import { ClassicEditor, Essentials, Paragraph, Bold, List, Table, BlockQuote } from './ckeditor5.js';
+import { bind, bindUndo, createAuthorship, Y } from './binding.bundle.js';
+
+const cfg = { licenseKey: 'GPL', plugins: [Essentials, Paragraph, Bold, List, Table, BlockQuote], toolbar: [] };
+
+// optionsA: the options of A's binding; setup(da, db) runs before the bindings.
+async function pair(html, optionsB = {}, { optionsA = {}, setup = () => {} } = {}) {
+  for (const id of ['a', 'b']) document.getElementById(id).innerHTML = '';
+  const ea = await ClassicEditor.create(document.getElementById('a').appendChild(document.createElement('div')), cfg);
+  const eb = await ClassicEditor.create(document.getElementById('b').appendChild(document.createElement('div')), cfg);
+  ea.setData(html);
+  const da = new Y.Doc(), db = new Y.Doc();
+  da.clientID = 1; db.clientID = 2;
+  setup(da, db);
+  const ba = bind(ea, da.getXmlFragment('body'), optionsA);
+  Y.applyUpdate(db, Y.encodeStateAsUpdate(da), 'remote');
+  const bb = bind(eb, db.getXmlFragment('body'), { isLeader: () => false, ...optionsB });
+  const qa = [], qb = [];
+  da.on('update', (u, o) => { if (o !== 'remote') qa.push(u); });
+  db.on('update', (u, o) => { if (o !== 'remote') qb.push(u); });
+  // Sends what waits in one direction only: A's post-fix can reach B late (a slow relay).
+  const toB = () => { while (qa.length) Y.applyUpdate(db, qa.shift(), 'remote'); };
+  const toA = () => { while (qb.length) Y.applyUpdate(da, qb.shift(), 'remote'); };
+  const sync = () => { while (qa.length || qb.length) { while (qa.length) Y.applyUpdate(db, qa.shift(), 'remote'); while (qb.length) Y.applyUpdate(da, qb.shift(), 'remote'); } };
+  // Sets the caret in the element at `path` (child indexes from the root), at `offset`.
+  const caretAt = (ed, path, offset) => ed.model.change((w) => w.setSelection(w.createPositionAt(path.reduce((el, i) => el.getChild(i), ed.model.document.getRoot()), offset)));
+  const caret = (ed, block, offset) => caretAt(ed, [block], offset);
+  const enter = (ed, path, offset) => { caretAt(ed, path, offset); ed.execute('enter'); };
+  const type = (ed, path, offset, text) => { caretAt(ed, path, offset); ed.execute('insertText', { text }); };
+  const done = async () => { await ea.destroy(); await eb.destroy(); };
+  return { ea, eb, da, db, ba, bb, sync, toA, toB, caret, enter, type, done };
+}
+
+const TABLE = '<figure class="table"><table><tbody><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></tbody></table></figure>';
+// A adds a column and B a row of the same table: after the two cross, the new row misses a cell.
+const crossRowAndColumn = (p) => { cellOf(p.ea, 0, 0); p.ea.execute('insertTableColumnRight'); cellOf(p.eb, 1, 0); p.eb.execute('insertTableRowBelow'); };
+const tableOf = (ed) => ed.model.document.getRoot().getChild(0);
+const cellOf = (ed, row, col) => ed.model.change((w) => w.setSelection(w.createPositionAt(tableOf(ed).getChild(row).getChild(col).getChild(0), 'end')));
+const rowCells = (ed) => [...tableOf(ed).getChildren()].filter((r) => r.name === 'tableRow').map((r) => r.childCount);
+// A adds a column and B a row of the same table at the same time; B is not the leader and holds its
+// post-fix while A's version is on its way. Then B's keystroke (`type`). `state` reads an editor:
+// A's state right after the keystroke, the cells of each row and the end state are returned.
+const newRowText = (ed) => [...tableOf(ed).getChild(2).getChildren()].map((c) => [...c.getChild(0).getChildren()].map((t) => t.data).join('')).join('');
+const typeInNewRow = (col) => (p) => { cellOf(p.eb, 2, col); p.eb.execute('insertText', { text: 'x' }); };
+async function holdAndType(type, state) {
+  // 8000: what cp.js gives the HTTP relay (FIX_WAIT_RELAY). A function: the binding reads it when the hold starts.
+  const p = await pair('<figure class="table"><table><tbody><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></tbody></table></figure><p>p</p>', { fixWait: () => window.fixWait ?? 8000 });
+  cellOf(p.ea, 0, 0); p.ea.execute('insertTableColumnRight');
+  cellOf(p.eb, 1, 0); p.eb.execute('insertTableRowBelow');
+  await Promise.resolve();
+  p.toB(); p.toA(); // The two commands cross. A writes its post-fix now; B holds its own.
+  await Promise.resolve();
+  type(p);
+  await Promise.resolve();
+  p.toA();
+  const early = state(p.ea);
+  await new Promise((r) => setTimeout(r, 2500));
+  p.sync();
+  await new Promise((r) => setTimeout(r, 100));
+  p.sync();
+  const of = (ed) => JSON.stringify([early, rowCells(ed), state(ed)]);
+  const r = { a: of(p.ea), b: of(p.eb) }; await p.done(); return r;
+}
+
+// A and B start from `html`, `edit` makes both edits before either update arrives, then they cross.
+// Returns the data of both editors (`clean` removes what differs by design, such as list item IDs).
+async function crossEdits(edit, html = '<p>Hello world</p>', clean = (data) => data) {
+  const p = await pair(html);
+  edit(p);
+  await Promise.resolve(); p.sync();
+  const r = { a: clean(p.ea.getData()), b: clean(p.eb.getData()) }; await p.done(); return r;
+}
+
+// A presses Backspace at the start of the second block.
+const joinSecond = (p) => { p.caret(p.ea, 1, 0); p.ea.execute('delete', { direction: 'backward' }); };
+
+// A selects "lo" of the first block and "wo" of the second, and types "Z".
+const typeOver = (p) => {
+  p.ea.model.change((w) => { const root = p.ea.model.document.getRoot(); w.setSelection(w.createRange(w.createPositionAt(root.getChild(0), 3), w.createPositionAt(root.getChild(1), 2))); });
+  p.ea.execute('insertText', { text: 'Z' });
+};
+
+// Selects `from` to `to` in the block at index `block` of the root.
+const selectIn = (ed, block, from, to) => ed.model.change((w) => { const b = ed.model.document.getRoot().getChild(block); w.setSelection(w.createRange(w.createPositionAt(b, from), w.createPositionAt(b, to))); });
+
+// A edits "\u{1F600}abc" (the emoji has two UTF-16 units) with `editA`; B types at the start.
+const astral = (editA) => crossEdits((p) => { editA(p); p.type(p.eb, [0], 0, 'X'); }, '<p>\u{1F600}abc</p>');
+
+// Each case returns the data of both editors after the sync, and after B types again at its caret.
+const cases = {
+  // A presses Enter in the middle; B types at the end at the same time.
+  async splitMiddleTypeEnd() {
+    const p = await pair('<p>Hello world</p>');
+    p.caret(p.ea, 0, 5); p.ea.execute('enter');
+    p.caret(p.eb, 0, 11); p.eb.execute('insertText', { text: '!' });
+    await Promise.resolve(); p.sync();
+    p.eb.execute('insertText', { text: '?' }); await Promise.resolve(); p.sync();
+    const r = { a: p.ea.getData(), b: p.eb.getData() }; await p.done(); return r;
+  },
+  // Text after an emoji (two UTF-16 units, one character): Yjs counts the units. A types, deletes or
+  // makes bold after the emoji while B types at the start.
+  astralType: () => astral((p) => p.type(p.ea, [0], 5, 'd')),
+  astralDelete: () => astral((p) => { selectIn(p.ea, 0, 3, 4); p.ea.execute('delete'); }),
+  astralBold: () => astral((p) => { selectIn(p.ea, 0, 4, 5); p.ea.execute('bold'); }),
+  // The room's table has a row without a cell (a merge of two changes; the leader's fix is on its way).
+  // A member that binds the field now fixes its model, but only the leader writes the fix to Yjs.
+  async bindHoldsPostFix() {
+    const writes = async (leader) => {
+      for (const id of ['a', 'b']) document.getElementById(id).innerHTML = '';
+      const ea = await ClassicEditor.create(document.getElementById('a').appendChild(document.createElement('div')), cfg);
+      ea.setData('<figure class="table"><table><tbody><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></tbody></table></figure>');
+      const da = new Y.Doc(); da.clientID = 1;
+      bind(ea, da.getXmlFragment('body')).destroy();
+      da.getXmlFragment('body').get(0).get(1).delete(1, 1);
+      const eb = await ClassicEditor.create(document.getElementById('b').appendChild(document.createElement('div')), cfg);
+      const db = new Y.Doc(); db.clientID = 2;
+      Y.applyUpdate(db, Y.encodeStateAsUpdate(da), 'remote');
+      let count = 0;
+      db.on('update', (u, o) => { if (o !== 'remote') count++; });
+      const bb = bind(eb, db.getXmlFragment('body'), { isLeader: () => leader, fixWait: 60000 });
+      await new Promise((r) => setTimeout(r, 200));
+      const cells = rowCells(eb);
+      bb.destroy(); await ea.destroy(); await eb.destroy();
+      return [count > 0, cells];
+    };
+    const r = JSON.stringify([await writes(false), await writes(true)]);
+    return { a: r, b: r };
+  },
+  // A presses Enter at the end; B types at the end at the same time.
+  async splitEndTypeEnd() {
+    return crossEdits((p) => { p.enter(p.ea, [0], 11); p.type(p.eb, [0], 11, '!'); });
+  },
+  // A presses Enter at the start; B types at the end at the same time.
+  async splitStartTypeEnd() {
+    return crossEdits((p) => { p.enter(p.ea, [0], 0); p.type(p.eb, [0], 11, '!'); });
+  },
+  // A presses Enter in a list item; B types at its end at the same time.
+  async splitListItemTypeEnd() {
+    return crossEdits((p) => { p.enter(p.ea, [0], 5); p.type(p.eb, [0], 11, '!'); }, '<ul><li>Hello world</li></ul>', (data) => data.replace(/ data-list-item-id="[^"]*"/g, ''));
+  },
+  // Accepted cost (the next three cases): concurrent splits of one block. Each editor gives the
+  // Yjs element to its tail and copies its head, so both heads stay. A later fix changes these values.
+  async splitSameOffset() {
+    return crossEdits((p) => { p.enter(p.ea, [0], 5); p.enter(p.eb, [0], 5); });
+  },
+  async splitTwoOffsets() {
+    return crossEdits((p) => { p.enter(p.ea, [0], 5); p.enter(p.eb, [0], 8); });
+  },
+  // B deletes "Hel" while A splits at 5. B deletes characters of the old element, which A's split deletes
+  // too; A's copy of the head keeps "Hel". The delete is lost.
+  async splitAgainstDelete() {
+    return crossEdits((p) => {
+      p.enter(p.ea, [0], 5);
+      selectIn(p.eb, 0, 0, 3);
+      p.eb.execute('delete');
+    });
+  },
+  // A's change removes the model element of the block in which B types, or moves it to another parent.
+  // The binding deletes the block's Yjs element and writes its text again in the new place. B's text
+  // arrives in the deleted element: A writes it into the copy (the forwards of binding.js).
+  // A joins the two paragraphs (Backspace at the start of the second) while B types in the second.
+  async mergeAgainstInsert() {
+    return crossEdits((p) => { joinSecond(p); p.type(p.eb, [1], 5, 'X'); }, '<p>Hello</p><p>world</p>');
+  },
+  // B's text arrives in two updates, and at the start of the block.
+  async mergeAgainstTwoInserts() {
+    return crossEdits((p) => { joinSecond(p); p.type(p.eb, [1], 5, 'X'); p.type(p.eb, [1], 6, 'Y'); }, '<p>Hello</p><p>world</p>');
+  },
+  async mergeAgainstInsertStart() {
+    return crossEdits((p) => { joinSecond(p); p.type(p.eb, [1], 0, 'X'); p.type(p.eb, [1], 3, 'Y'); }, '<p>Hello</p><p>world</p>');
+  },
+  // B's text is bold: it keeps its format.
+  async mergeAgainstBoldInsert() {
+    return crossEdits((p) => { joinSecond(p); p.caret(p.eb, 1, 5); p.eb.execute('bold'); p.eb.execute('insertText', { text: 'X' }); }, '<p>Hello</p><p>world</p>');
+  },
+  // A types over a selection from the first block into the second: the join and the new text are one
+  // write, and the rest of the second block is not at the join point.
+  async typeOverJoinAgainstInsert() {
+    return crossEdits((p) => { typeOver(p); p.type(p.eb, [1], 5, 'X'); }, '<p>Hello</p><p>world</p>');
+  },
+  async typeOverJoinAgainstInsertMiddle() {
+    return crossEdits((p) => { typeOver(p); p.type(p.eb, [1], 3, 'X'); }, '<p>Hello</p><p>world</p>');
+  },
+  async mergeAndWrapAgainstInsert() {
+    return crossEdits((p) => { joinSecond(p); p.ea.execute('blockQuote'); p.type(p.eb, [1], 5, 'X'); }, '<p>Hello</p><p>world</p>');
+  },
+  // A puts the paragraph in a block quote, or takes it out, while B types in it.
+  async wrapAgainstInsert() {
+    return crossEdits((p) => { p.caret(p.ea, 0, 0); p.ea.execute('blockQuote'); p.type(p.eb, [0], 5, 'X'); }, '<p>Hello</p>');
+  },
+  async unwrapAgainstInsert() {
+    return crossEdits((p) => { p.caret(p.ea, 0, 0); p.ea.execute('blockQuote'); p.type(p.eb, [0, 0], 5, 'X'); }, '<blockquote><p>Hello</p></blockquote>');
+  },
+  // A deletes the second paragraph (no join): B's text in it goes with it.
+  async removeAgainstInsert() {
+    return crossEdits((p) => { p.ea.model.change((w) => w.remove(p.ea.model.document.getRoot().getChild(1))); p.type(p.eb, [1], 5, 'X'); }, '<p>Hello</p><p>world</p>');
+  },
+  // A split in a block quote, and in a table cell, while B types at the end: all text stays.
+  async splitInQuoteTypeEnd() {
+    return crossEdits((p) => { p.enter(p.ea, [0, 0], 5); p.type(p.eb, [0, 0], 11, '!'); }, '<blockquote><p>Hello world</p></blockquote>');
+  },
+  async splitInCellTypeEnd() {
+    return crossEdits((p) => { p.enter(p.ea, [0, 0, 0, 0], 5); p.type(p.eb, [0, 0, 0, 0], 11, '!'); }, '<figure class="table"><table><tbody><tr><td>Hello world</td></tr></tbody></table></figure>');
+  },
+  // The cost of the rule: A presses Enter in the middle; B types at the start at the same time.
+  async splitMiddleTypeStart() {
+    return crossEdits((p) => { p.enter(p.ea, [0], 5); p.type(p.eb, [0], 0, 'X'); });
+  },
+  // A (the leader) adds a column while B adds a row. The merge leaves B's new row one cell short, and
+  // each editor's table post-fixer adds the cell. Only the leader may write it to Yjs; B keeps its
+  // copy local until A's arrives. On a slow relay A's copy comes after 2.5 s: B must still wait.
+  async tableRowColumnSlowLeader() {
+    return holdAndType(() => {}, () => null);
+  },
+  // B types while it holds the post-fix of tableRowColumnSlowLeader (rule (i)). The keystroke goes
+  // out at once; the held structure waits for A's version. Returns A's state right after B's keystroke,
+  // the cells of each row, and the state at the end.
+  async tableHoldTypeInCell() {
+    // In the first cell of the row that misses a cell: only the text of the cell is written.
+    return holdAndType(typeInNewRow(0), newRowText);
+  },
+  async tableHoldTypeElsewhere() {
+    // In a paragraph outside the table.
+    return holdAndType((p) => { p.caret(p.eb, 1, 1); p.eb.execute('insertText', { text: 'q' }); }, (ed) => ed.getData().includes('<p>pq</p>'));
+  },
+  async tableHoldCellAttribute() {
+    // An attribute of the first cell of the row that misses a cell: the row's list is not written.
+    const cellAttribute = (ed) => tableOf(ed).getChild(2).getChild(0).getAttribute('data-test') ?? null;
+    return holdAndType((p) => p.eb.model.change((w) => w.setAttribute('data-test', 'on', tableOf(p.eb).getChild(2).getChild(0))), cellAttribute);
+  },
+  async tableHoldTypeInFixedCell() {
+    // In the cell that B's held post-fix added. That cell has no Yjs element: the post-fix is written with
+    // the text (accepted cost: the table gets a column too many, but the text stays).
+    return holdAndType(typeInNewRow(2), newRowText);
+  },
+  // The leader's page does not have the field: A and B both hold the post-fix of the crossed row and
+  // column. A's wait is shorter (editor-options.js gives each member its turn): A writes its post-fix,
+  // and B, who gets it before its own wait ends, writes none. Returns the cells of each row.
+  async holdersWriteInTurn() {
+    const p = await pair('<figure class="table"><table><tbody><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></tbody></table></figure>', { fixWait: 700 }, { optionsA: { isLeader: () => false, fixWait: 100 } });
+    cellOf(p.ea, 0, 0); p.ea.execute('insertTableColumnRight');
+    cellOf(p.eb, 1, 0); p.eb.execute('insertTableRowBelow');
+    await Promise.resolve();
+    p.toB(); p.toA();
+    await new Promise((r) => setTimeout(r, 300));
+    p.sync();
+    await new Promise((r) => setTimeout(r, 600));
+    p.sync();
+    const r = { a: JSON.stringify(rowCells(p.ea)), b: JSON.stringify(rowCells(p.eb)) }; await p.done(); return r;
+  },
+  // The leader's post-fix arrives long before B's wait ends: B's hold ends at once, and B writes nothing.
+  // Returns B's hold before and after, B's writes after the leader's post-fix, and the cells of each row.
+  async holdEndsWithLeaderFix() {
+    const p = await pair(TABLE, { fixWait: 60000 });
+    crossRowAndColumn(p);
+    await Promise.resolve();
+    p.toB(); p.toA(); // A writes its post-fix; B holds its own.
+    await Promise.resolve();
+    const before = p.bb.testing.pending();
+    let writes = 0;
+    p.db.on('update', (u, origin) => { if (origin !== 'remote') writes++; });
+    p.toB();
+    const after = p.bb.testing.pending();
+    await new Promise((r) => setTimeout(r, 50));
+    p.sync();
+    const of = (ed) => JSON.stringify([before, after, writes, rowCells(ed)]);
+    const r = { a: of(p.ea), b: of(p.eb) }; await p.done(); return r;
+  },
+  // No leader writes the post-fix (the leader left): B's timer ends its hold, and B writes the post-fix.
+  // A, with a long wait, gets B's version: A's hold ends at once too.
+  async holdEndsByTimer() {
+    const p = await pair(TABLE, { fixWait: 300 }, { optionsA: { isLeader: () => false, fixWait: 60000 } });
+    crossRowAndColumn(p);
+    await Promise.resolve();
+    p.toB(); p.toA();
+    await new Promise((r) => setTimeout(r, 100));
+    p.sync();
+    const before = [p.ba.testing.pending(), p.bb.testing.pending()];
+    let writes = 0;
+    p.db.on('update', (u, origin) => { if (origin !== 'remote') writes++; });
+    await new Promise((r) => setTimeout(r, 400));
+    const timed = p.bb.testing.pending();
+    p.sync();
+    const of = (ed) => JSON.stringify([before, timed, writes, p.ba.testing.pending(), rowCells(ed)]);
+    const r = { a: of(p.ea), b: of(p.eb) }; await p.done(); return r;
+  },
+  // The post-fix of two rows arrives in two parts: B's hold stays after the first part (one row still
+  // differs) and ends with the second. A, who also holds, types in the cell that its post-fix added to
+  // the first new row: that writes the cells of this row only. Then A writes the rest.
+  async holdStaysForPartialFix() {
+    const p = await pair(TABLE, { fixWait: 60000 }, { optionsA: { isLeader: () => false, fixWait: 60000 } });
+    cellOf(p.ea, 0, 0); p.ea.execute('insertTableColumnRight');
+    cellOf(p.eb, 1, 0); p.eb.execute('insertTableRowBelow'); p.eb.execute('insertTableRowBelow');
+    await Promise.resolve();
+    p.toB(); p.toA();
+    await Promise.resolve();
+    let writes = 0;
+    p.db.on('update', (u, origin) => { if (origin !== 'remote') writes++; });
+    cellOf(p.ea, 2, 2); p.ea.execute('insertText', { text: 'x' });
+    await Promise.resolve();
+    p.toB();
+    const part = p.bb.testing.pending();
+    p.ba.testing.flush();
+    p.toB();
+    const whole = p.bb.testing.pending();
+    await new Promise((r) => setTimeout(r, 50));
+    p.sync();
+    const of = (ed) => JSON.stringify([part, whole, writes, rowCells(ed), newRowText(ed)]);
+    const r = { a: of(p.ea), b: of(p.eb) }; await p.done(); return r;
+  },
+  // CKEditor cannot remove a post-fixer. Bind, destroy and bind again must leave the binding's two
+  // post-fixers, not four. The post-fixers still work for the new binding: text left directly in the
+  // root is wrapped in a paragraph.
+  async rebindPostFixers() {
+    const p = await pair('<p>a</p>');
+    const fixers = p.eb.model.document._postFixers;
+    const withOne = fixers.size;
+    p.bb.destroy();
+    const db = new Y.Doc();
+    db.clientID = 3;
+    Y.applyUpdate(db, Y.encodeStateAsUpdate(p.da), 'remote');
+    const again = bind(p.eb, db.getXmlFragment('body'));
+    const counts = [withOne - fixers.size];
+    again.destroy();
+    bind(p.eb, db.getXmlFragment('body')).destroy();
+    counts.push(withOne - fixers.size);
+    // A post-fixer of the current binding runs: text directly in the root gets a paragraph.
+    const third = bind(p.eb, db.getXmlFragment('body'));
+    p.eb.model.change((w) => w.insertText('x', w.createPositionAt(p.eb.model.document.getRoot(), 0)));
+    counts.push(p.eb.getData());
+    third.destroy();
+    const r = { a: JSON.stringify(counts), b: JSON.stringify(counts) }; await p.done(); return r;
+  },
+  // A stored selection attribute is no data change in CKEditor, but list markers need it (the
+  // binding diffs only changed elements). A presses Enter after a list item and Bold in the new empty item.
+  // Returns the stored attribute of the new block and the list data, the same on both editors.
+  async storedSelectionSyncs() {
+    const p = await pair('<ul><li>a</li></ul>');
+    p.caret(p.ea, 0, 1); p.ea.execute('enter'); p.ea.execute('bold');
+    await Promise.resolve(); p.sync();
+    const of = (ed) => JSON.stringify([ed.model.document.getRoot().getChild(1).getAttribute('selection:bold') ?? null, ed.getData().replace(/ data-list-item-id="[^"]*"/g, '')]);
+    const r = { a: of(p.ea), b: of(p.eb) }; await p.done(); return r;
+  },
+  // Undo reverts only the user's own edits. A (the leader) adds a column; 0.6 s later (a new undo
+  // step) B's new row arrives, and A writes the post-fix (the missing cell). The post-fix is not A's undo
+  // step, so A's first undo reverts A's column. Returns A's undo steps before and after the undo, and the
+  // cells of each row.
+  async undoSkipsLeaderFix() {
+    const p = await pair('<figure class="table"><table><tbody><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></tbody></table></figure>');
+    const origin = {};
+    p.ba.destroy();
+    const ba = bind(p.ea, p.da.getXmlFragment('body'), { origin });
+    const undo = bindUndo(p.ea, p.da.getXmlFragment('body'), ba, origin);
+    cellOf(p.ea, 0, 0); p.ea.execute('insertTableColumnRight');
+    cellOf(p.eb, 1, 0); p.eb.execute('insertTableRowBelow');
+    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 600));
+    p.toB(); p.toA(); // A writes the post-fix of B's row now.
+    await Promise.resolve();
+    p.sync();
+    await new Promise((r) => setTimeout(r, 50));
+    p.sync();
+    const steps = undo.manager.undoStack.length;
+    p.ea.execute('undo');
+    await Promise.resolve();
+    p.sync();
+    await new Promise((r) => setTimeout(r, 50));
+    p.sync();
+    // The undo took A's only step. The table post-fixer fills the rows again after it: all rows have 3 cells.
+    const shape = (ed) => JSON.stringify([steps, undo.manager.undoStack.length, rowCells(ed)]);
+    const r = { a: shape(p.ea), b: shape(p.eb) }; undo.destroy(); ba.destroy(); await p.done(); return r;
+  },
+  // A batch that CKEditor does not undo (setData of a stored value, new entry IDs after a save) is not an
+  // undo step. A typed word still is. Returns the undo steps after each.
+  async undoSkipsNonUndoable() {
+    const p = await pair('<p>Hello</p>');
+    const origin = {};
+    p.ba.destroy();
+    const ba = bind(p.ea, p.da.getXmlFragment('body'), { origin });
+    const undo = bindUndo(p.ea, p.da.getXmlFragment('body'), ba, origin);
+    const counts = [];
+    p.ea.setData('<p>Stored</p>');
+    await Promise.resolve();
+    counts.push(undo.manager.undoStack.length);
+    p.ea.model.enqueueChange({ isUndoable: false }, (w) => w.insertText('!', w.createPositionAt(p.ea.model.document.getRoot().getChild(0), 'end')));
+    await Promise.resolve();
+    counts.push(undo.manager.undoStack.length);
+    p.caret(p.ea, 0, 0); p.ea.execute('insertText', { text: 'Typed ' });
+    await Promise.resolve();
+    counts.push(undo.manager.undoStack.length);
+    p.ea.execute('undo');
+    await Promise.resolve();
+    p.sync();
+    counts.push(p.ea.getData());
+    const r = { a: JSON.stringify(counts), b: JSON.stringify([...counts.slice(0, 3), p.eb.getData()]) }; undo.destroy(); ba.destroy(); await p.done(); return r;
+  },
+  // Author colors: the fill has no author; an undo copy keeps the author of its original; text
+  // that only moved (Enter) has no author; a post-fix has none. Returns the author ranges of each block.
+  async authorsUndoAndMoves() {
+    const origin = {}, systemOrigin = { system: origin };
+    const isStored = (o) => o === systemOrigin;
+    let aa, ab;
+    const setup = (da, db) => {
+      aa = createAuthorship({ doc: da, user: { id: 1 }, remote: () => new Map([[2, { user: { id: 2 } }]]), isStored });
+      ab = createAuthorship({ doc: db, user: { id: 2 }, remote: () => new Map([[1, { user: { id: 1 } }]]), isStored });
+    };
+    const { ea, eb, da, db, ba, bb, sync, caret, done } = await pair('<p>Hello world</p>', { origin, systemOrigin }, { optionsA: { origin, systemOrigin }, setup });
+    // B's first entry came before pair() listens to updates.
+    Y.applyUpdate(da, Y.encodeStateAsUpdate(db), 'remote');
+    const undo = bindUndo(eb, db.getXmlFragment('body'), bb, origin);
+    ab.trackUndo(undo.manager);
+    const tick = async () => { await new Promise((r) => setTimeout(r, 0)); sync(); };
+    await tick();
+    // The author ranges of each block, with their text; '!' when the model text is not the Yjs text.
+    const modelText = (block) => [...block.getChildren()].map((c) => c.data ?? '\ufffc').join('');
+    const authors = (binding, authorship) => binding.textBlocks().map(({ block, ytext }) => {
+      const text = ytext.toDelta().map((d) => d.insert).join('');
+      return text === modelText(block) ? authorship.rangesOf(ytext).map(({ from, to, userId }) => [text.slice(from, to), userId]) : '!';
+    });
+    const out = { a: [], b: [] };
+    const record = () => { out.a.push(authors(ba, aa)); out.b.push(authors(bb, ab)); };
+    caret(ea, 0, 11); ea.execute('insertText', { text: ' A' });
+    caret(eb, 0, 0); eb.execute('insertText', { text: 'B ' });
+    await new Promise((r) => setTimeout(r, 600)); await tick();
+    record();
+    // B deletes A's text and undoes it: the copy is A's.
+    selectIn(eb, 0, 13, 15); eb.execute('delete');
+    await new Promise((r) => setTimeout(r, 600)); await tick();
+    eb.execute('undo');
+    await tick(); await tick();
+    record();
+    // B presses Enter after "B Hello": the head's text moves to a new Yjs element and keeps its author.
+    caret(eb, 0, 7); eb.execute('enter');
+    await tick(); await tick();
+    record();
+    undo.destroy(); ba.destroy(); bb.destroy(); aa.destroy(); ab.destroy();
+    await done();
+    return { a: JSON.stringify(out.a), b: JSON.stringify(out.b) };
+  },
+};
+window.runCase = (name) => cases[name]();
+window.caseNames = Object.keys(cases);
+window.ready = true;
+</script></body></html>

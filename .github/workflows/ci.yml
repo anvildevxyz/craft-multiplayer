@@ -1,0 +1,201 @@
+name: CI
+
+# Off by default: the local tests are the gate (CONTRIBUTING.md). Start it by hand, or add the
+# push and pull_request triggers again to turn it on.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  js:
+    name: Unit tests and build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run test:unit
+      - run: npm run build
+      # resources/dist is committed: Craft serves it. It must match the source.
+      - name: Check that resources/dist is up to date
+        run: git diff --exit-code -- resources/dist || (echo "Run npm run build and commit resources/dist." && exit 1)
+
+  binding:
+    name: CKEditor binding (cases and fuzz)
+    # Playwright 1.58 has no browser build for Ubuntu 26.04 (ubuntu-latest).
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          tools: composer
+          coverage: none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      # The binding pages need CKEditor's own build (GPL, not in this repo): it comes with craftcms/ckeditor.
+      # The npm scripts copy it from vendor/ (tests/binding/setup.mjs).
+      - run: composer install --no-interaction --no-progress
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:cases
+      - name: Fuzz test, nested content (30 seeds, 300 steps)
+        run: SEEDS=30 npm run fuzz:nested
+      - name: Fuzz test, flat content (30 seeds, 300 steps)
+        run: SEEDS=30 npm run fuzz
+
+  php:
+    name: PHP (Pest, Craft ${{ matrix.craft }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The tested Craft version, and the newest 6.x code: CompatTest shows early when Craft changes an
+        # internal that the plugin uses. The 6.x run only informs.
+        craft: ['6.0.0-beta.4', '6.x-dev']
+    continue-on-error: ${{ matrix.craft == '6.x-dev' }}
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: multiplayer_test
+          MYSQL_USER: db
+          MYSQL_PASSWORD: db
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -proot"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          extensions: intl, gd, zip, bcmath, pdo_mysql, mbstring
+          tools: composer
+          coverage: none
+      - run: composer validate --no-check-publish --no-check-lock
+      - name: Lint PHP
+        run: find src routes tests -name '*.php' -print0 | xargs -0 -n1 php -l
+      - name: Install (Craft ${{ matrix.craft }})
+        run: |
+          composer require --no-update --no-interaction "craftcms/cms:${{ matrix.craft }}"
+          composer update --no-interaction --no-progress
+      - name: Pest
+        env:
+          # phpunit.xml sets the rest (database multiplayer_test, user db).
+          DB_HOST: 127.0.0.1
+          DB_PORT: 3306
+        run: vendor/bin/pest
+
+  e2e:
+    name: End-to-end (${{ matrix.transport }})
+    # Playwright 1.58 has no browser build for Ubuntu 26.04 (ubuntu-latest).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    continue-on-error: ${{ matrix.transport == 'http' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # reverb: Laravel Reverb (WebSocket). http: the HTTP relay, for hosts without WebSockets.
+        transport: [reverb, http]
+        include:
+          - transport: reverb
+            slow: 1
+          # The relay adds a poll round trip (300 ms) to each change, on a 2-core runner. Some checks
+          # use fixed waits: this job reports, but does not block.
+          - transport: http
+            slow: 3
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: craft
+          MYSQL_USER: db
+          MYSQL_PASSWORD: db
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -proot"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    env:
+      PROJECT: ${{ github.workspace }}/project
+      CRAFT_URL: http://127.0.0.1:8000
+      # Two servers of the same site, for the multiserver suite.
+      URL_A: http://127.0.0.1:8000
+      URL_B: http://127.0.0.1:8001
+      RUN: ''
+      TRANSPORT: ${{ matrix.transport }}
+      SLOW: ${{ matrix.slow }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: plugin
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          extensions: intl, gd, zip, bcmath, pdo_mysql, mbstring
+          tools: composer
+          coverage: none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: plugin/package-lock.json
+      - name: Craft project with the plugin
+        run: plugin/tests/ci/project.sh "$PROJECT"
+      - name: Start the servers
+        working-directory: project
+        run: |
+          # The built-in server answers one request at a time per worker: the suites need several.
+          PHP_CLI_SERVER_WORKERS=8 nohup php artisan serve --host=127.0.0.1 --port=8000 > storage/logs/serve-a.log 2>&1 &
+          PHP_CLI_SERVER_WORKERS=8 nohup php artisan serve --host=127.0.0.1 --port=8001 > storage/logs/serve-b.log 2>&1 &
+          if [ "$TRANSPORT" = reverb ]; then nohup php artisan reverb:start --host=127.0.0.1 --port=8080 > storage/logs/reverb.log 2>&1 & fi
+          for url in "$URL_A/admin/login" "$URL_B/admin/login"; do
+            for i in $(seq 1 60); do curl -sf -o /dev/null "$url" && break; sleep 1; done
+            curl -sf -o /dev/null "$url" || { echo "$url does not answer"; exit 1; }
+          done
+      - name: Browsers
+        working-directory: plugin
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Test content and users
+        working-directory: plugin
+        run: |
+          E2E_PASSWORD="ci-$(openssl rand -hex 12)"
+          echo "::add-mask::$E2E_PASSWORD"
+          echo "E2E_PASSWORD=$E2E_PASSWORD" >> "$GITHUB_ENV"
+          # The suites find the e2e entry and its draft themselves (tests/fixtures/e2e-ids.php).
+          E2E_PASSWORD="$E2E_PASSWORD" tests/run.sh setup
+      - name: Check the PHP output that the suites read
+        working-directory: project
+        run: php artisan tinker --execute="echo 'tinker ok', PHP_EOL;" 2>&1 | tail -5
+      - name: End-to-end suites
+        working-directory: plugin
+        run: tests/run.sh all
+      # Last: the second site changes the project for the suites above (they run on one site).
+      - name: Multi-site suite
+        if: ${{ !cancelled() }}
+        working-directory: plugin
+        run: |
+          tests/run.sh setup multisite
+          tests/run.sh multisite
+      - name: Logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ matrix.transport }}
+          path: project/storage/logs/
+          retention-days: 7

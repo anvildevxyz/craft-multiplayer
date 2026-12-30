@@ -1,0 +1,78 @@
+{
+    "name": "anvildev/craft-multiplayer",
+    "description": "Real-time co-editing of entries, shared drafts, assets and user accounts in Craft CMS 6.",
+    "type": "craft-plugin",
+    "license": "proprietary",
+    "keywords": [
+        "cms",
+        "co-editing",
+        "collaboration",
+        "craft",
+        "craftcms",
+        "multiplayer",
+        "presence",
+        "pusher",
+        "realtime",
+        "reverb",
+        "yjs"
+    ],
+    "authors": [
+        {
+            "name": "Anvil Dev",
+            "homepage": "https://anvildev.xyz"
+        }
+    ],
+    "require": {
+        "php": "^8.5",
+        "composer-runtime-api": "^2.0",
+        "composer/semver": "^3.0",
+        "craftcms/cms": "^6.0.0-beta.4"
+    },
+    "suggest": {
+        "craftcms/ckeditor": "Live co-editing of CKEditor fields (^6.0.0-beta.4; tested with CKEditor 5 v48)"
+    },
+    "conflict": {
+        "craftcms/ckeditor": "<6.0.0-beta.4"
+    },
+    "require-dev": {
+        "orchestra/testbench": "^11.0",
+        "pestphp/pest": "^4.0",
+        "craftcms/ckeditor": "^6.0.0-beta.4"
+    },
+    "autoload": {
+        "psr-4": {
+            "Anvildev\\Multiplayer\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Anvildev\\Multiplayer\\Tests\\": "tests/"
+        }
+    },
+    "extra": {
+        "name": "Multiplayer",
+        "handle": "multiplayer",
+        "class": "Anvildev\\Multiplayer\\Multiplayer",
+        "changelogUrl": "https://raw.githubusercontent.com/anvildevxyz/craft-multiplayer/main/CHANGELOG.md",
+        "documentationUrl": "https://github.com/anvildevxyz/craft-multiplayer/blob/main/README.md",
+        "description": "Live co-editing for Craft CMS 6.",
+        "developer": "Anvil Dev",
+        "developerUrl": "https://anvildev.xyz"
+    },
+    "minimum-stability": "dev",
+    "prefer-stable": true,
+    "support": {
+        "issues": "https://github.com/anvildevxyz/craft-multiplayer/issues",
+        "source": "https://github.com/anvildevxyz/craft-multiplayer",
+        "docs": "https://github.com/anvildevxyz/craft-multiplayer/blob/main/README.md"
+    },
+    "scripts": {
+        "test": "pest"
+    },
+    "config": {
+        "allow-plugins": {
+            "craftcms/plugin-installer": true,
+            "pestphp/pest-plugin": true
+        }
+    }
+}

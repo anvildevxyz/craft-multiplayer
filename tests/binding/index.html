@@ -1,0 +1,112 @@
+<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="ckeditor5.css"></head>
+<body><div id="a"></div><div id="b"></div>
+<script type="module">
+import { ClassicEditor, Essentials, Paragraph, Bold, Italic, Heading, List, BlockQuote, Table, HorizontalLine } from './ckeditor5.js';
+import { bind, Y } from './binding.bundle.js';
+
+window.__errors = [];
+window.addEventListener('error', e => window.__errors.push(String(e.message)));
+
+function rng(seed) { return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const flat = { licenseKey: 'GPL', plugins: [Essentials, Paragraph, Bold, Italic, Heading, List], toolbar: [] };
+// "nested": block quotes, tables and horizontal lines, edited at any depth.
+const nested = { ...flat, plugins: [...flat.plugins, BlockQuote, Table, HorizontalLine] };
+// All text containers in the tree (paragraphs in quotes and table cells included).
+const textBlocks = (ed) => { const out = []; const walk = (el) => { for (const c of el.getChildren()) { if (!c.is('element')) continue; if (ed.model.schema.checkChild(c, '$text')) out.push(c); else walk(c); } }; walk(ed.model.document.getRoot()); return out; };
+
+// The model as text, with every attribute, to compare two editors where getData() differs.
+const dumpModel = (ed) => { const walk = (n) => { if (n.is('$text')) return JSON.stringify(n.data) + (n.getAttributes ? [...n.getAttributes()].map(([k, v]) => `[${k}=${v}]`).join('') : ''); const attrs = [...n.getAttributes()].sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => ` ${k}=${JSON.stringify(v)}`).join(''); return `<${n.name}${attrs}>` + [...n.getChildren()].map(walk).join('') + `</${n.name}>`; }; return [...ed.model.document.getRoot().getChildren()].map(walk).join('\n'); };
+
+// The number of tables in an editor whose rows do not all have the same number of cells.
+const raggedTables = (ed) => [...ed.model.createRangeIn(ed.model.document.getRoot())].map((v) => v.item).filter((n) => n.is?.('element', 'table'))
+  .filter((t) => new Set([...t.getChildren()].filter((r) => r.is('element', 'tableRow')).map((r) => r.childCount)).size > 1).length;
+
+window.run = async (seed, steps, shuffle, mode = 'flat') => {
+  const cfg = mode === 'nested' ? nested : flat;
+  const R = rng(seed); const pick = a => a[Math.floor(R() * a.length)]; const int = n => Math.floor(R() * n);
+  document.getElementById('a').innerHTML = ''; document.getElementById('b').innerHTML = '';
+  const ea = await ClassicEditor.create(Object.assign(document.getElementById('a').appendChild(document.createElement('div'))), cfg);
+  const eb = await ClassicEditor.create(Object.assign(document.getElementById('b').appendChild(document.createElement('div'))), cfg);
+  ea.setData(mode === 'nested'
+    ? '<p>Hello <strong>world</strong></p><blockquote><p>quoted</p><p>two</p></blockquote><figure class="table"><table><tbody><tr><td>a1</td><td>b1</td></tr><tr><td>a2</td><td>b2</td></tr></tbody></table></figure><ul><li>one</li></ul>'
+    : '<p>Hello <strong>world</strong></p><h2>Title</h2><ul><li>one</li><li>two</li></ul>');
+  const da = new Y.Doc(), db = new Y.Doc();
+  // Fixed client IDs, so that a seed gives the same merge order every time.
+  da.clientID = seed * 2 + 1; db.clientID = seed * 2 + 2;
+  // A is the leader: only A writes the post-fixes of remote changes.
+  const ba = bind(ea, da.getXmlFragment('body'), { isLeader: () => true });
+  Y.applyUpdate(db, Y.encodeStateAsUpdate(da), 'remote');
+  const bb = bind(eb, db.getXmlFragment('body'), { isLeader: () => false });
+  const qa = [], qb = [];  // updates waiting for delivery: qa = from a to b
+  da.on('update', (u, o) => { if (o !== 'remote') qa.push(u); });
+  db.on('update', (u, o) => { if (o !== 'remote') qb.push(u); });
+  const drift = [];
+  // run.mjs with DROP_UPDATE=1: lose the first update on purpose, so that the run fails.
+  let dropped = false;
+  const deliver = (q, d, n) => { for (let i = 0; i < n && q.length; i++) { const u = shuffle ? q.splice(int(q.length), 1)[0] : q.shift(); if (window.dropUpdate && !dropped) { dropped = true; continue; } Y.applyUpdate(d, u, 'remote'); const bd = d === da ? ba : bb; const c = bd.check(); if (c.length && !bd.testing.pending()) drift.push(`step ${step} remote: ` + c.join(',')); } };
+
+  const ops = {}; let step = 0; const history = [];
+  for (let s = 0; s < steps; s++) { step = s;
+    const ed = R() < 0.5 ? ea : eb; const root = ed.model.document.getRoot();
+    let blocks = mode === 'nested' ? textBlocks(ed) : [...root.getChildren()];
+    // The edits can remove every text block (only tables or lines are left). Add a paragraph, as a user would.
+    if (!blocks.length) { ed.model.change(w => w.insertElement('paragraph', root, 'end')); ops.emptyDoc = (ops.emptyDoc || 0) + 1; blocks = mode === 'nested' ? textBlocks(ed) : [...root.getChildren()]; }
+    const blk = pick(blocks); const len = blk.maxOffset;
+    const base = ['type', 'type', 'type', 'del', 'enter', 'backspace', 'bold', 'italic', 'heading', 'paragraph', 'list', 'writerRemove'];
+    const op = pick(mode === 'nested' ? [...base, 'quote', 'table', 'row', 'col', 'removeRow', 'removeCol', 'hr'] : base);
+    ops[op] = (ops[op] || 0) + 1;
+    if (window.__trace) console.log(`step ${s} ${op} ${ed === ea ? 'A' : 'B'} blocks=${blocks.length}`);
+    const at = int(len + 1);
+    try {
+      ed.model.change(w => {
+        if (['bold', 'italic', 'del'].includes(op) && len > 0) { const a = int(len), b = a + 1 + int(len - a); w.setSelection(w.createRange(w.createPositionAt(blk, a), w.createPositionAt(blk, b))); }
+        else w.setSelection(w.createPositionAt(blk, at));
+      });
+      if (op === 'type') ed.execute('insertText', { text: pick(['a', 'b', 'xy', ' ', 'Q', 'ü']) });
+      else if (op === 'del') ed.execute('delete');
+      else if (op === 'enter') ed.execute('enter');
+      else if (op === 'backspace') ed.execute('delete');
+      else if (op === 'bold' || op === 'italic') ed.execute(op);
+      else if (op === 'heading') ed.execute('heading', { value: pick(['heading2', 'heading3']) });
+      else if (op === 'paragraph') ed.execute('paragraph');
+      else if (op === 'list') ed.execute(pick(['bulletedList', 'numberedList']));
+      else if (op === 'writerRemove' && blocks.length > 1) ed.model.change(w => w.remove(blk));
+      else if (op === 'quote') ed.execute('blockQuote');
+      else if (op === 'table') ed.execute('insertTable', { rows: 1 + int(2), columns: 1 + int(2) });
+      else if (op === 'row') ed.execute(pick(['insertTableRowBelow', 'insertTableRowAbove']));
+      else if (op === 'col') ed.execute(pick(['insertTableColumnRight', 'insertTableColumnLeft']));
+      else if (op === 'removeRow') ed.execute('removeTableRow');
+      else if (op === 'removeCol') ed.execute('removeTableColumn');
+      else if (op === 'hr') ed.execute('horizontalLine');
+    } catch (e) { window.__errors.push('op ' + op + ': ' + e.message); }
+    history.push(`${s} ${ed === ea ? 'A' : 'B'} ${op} at=${at} in ${blk.name}<${blk.parent?.name}>`);
+    await Promise.resolve(); // the binding's follow-up write runs in a microtask
+    { const bd = ed === ea ? ba : bb; const own = bd.check(); if (own.length && !bd.testing.pending()) { bd.testing.flush(); const again = bd.check(); drift.push(`step ${s} local ${op}: ` + own.join(',') + ` | after flush: ${again.length ? again.join(',') : 'clean'}`); } }
+    if (R() < 0.35) { deliver(qa, db, 1 + int(4)); deliver(qb, da, 1 + int(4)); }
+  }
+  let guard = 0;
+  // More rounds than this means the two editors keep changing each other's content (a livelock).
+  while ((qa.length || qb.length) && guard++ < 60) { deliver(qa, db, 1e9); deliver(qb, da, 1e9); }
+  // B's fallback timer: write a post-fix that the leader did not send, then deliver it.
+  if (bb.testing.pending()) { bb.testing.flush(); while ((qa.length || qb.length) && guard++ < 60) { deliver(qb, da, 1e9); deliver(qa, db, 1e9); } }
+  const res = {
+    seed, steps, shuffle, ops, guard, history: drift.length ? history.slice(Math.max(0, +drift[0].match(/step (\d+)/)[1] - 6), +drift[0].match(/step (\d+)/)[1] + 1) : [], livelock: guard >= 60, drift: drift.length, driftSample: drift.slice(0, 3),
+    equalData: ea.getData() === eb.getData(),
+    equalY: JSON.stringify(da.getXmlFragment('body').toJSON()) === JSON.stringify(db.getXmlFragment('body').toJSON()),
+    checkA: ba.check(), checkB: bb.check(),
+    // Every row of a table has the same number of cells (the fuzz test merges no cells). A post-fix that
+    // two clients write gives a row a cell more.
+    ragged: [ea, eb].reduce((n, ed) => n + raggedTables(ed), 0),
+    rebuilds: ba.testing.rebuilds() + bb.testing.rebuilds(),
+    blocks: ea.model.document.getRoot().childCount,
+    sampleA: ea.getData().slice(0, 600), sampleB: eb.getData().slice(0, 600),
+    // On a difference: the full HTML and the models with all attributes (derived ones included).
+    ...(ea.getData() === eb.getData() ? {} : { dataA: ea.getData(), dataB: eb.getData(), modelA: dumpModel(ea), modelB: dumpModel(eb) }),
+    errors: window.__errors.splice(0),
+  };
+  await ea.destroy(); await eb.destroy();
+  return res;
+};
+window.__trace = new URLSearchParams(location.search).has('trace');
+window.ready = true;
+</script></body></html>

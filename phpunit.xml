@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd"
+         bootstrap="vendor/autoload.php"
+         colors="true"
+         cacheDirectory=".phpunit.cache">
+    <testsuites>
+        <testsuite name="Feature">
+            <directory>tests/Feature</directory>
+        </testsuite>
+    </testsuites>
+    <source>
+        <include>
+            <directory>src</directory>
+        </include>
+    </source>
+    <php>
+        <!--
+            The suite installs Craft fresh (migrate:fresh) in this database on each run. TestCase refuses
+            any database whose name does not end in _test, so a wrong value cannot wipe a site's database.
+            force="true": a DB_* variable from the shell (DDEV sets DB_DATABASE=db) must not win. DB_HOST and
+            DB_PORT are not forced: DDEV sets db and 3306, and CI sets its own MySQL address. CACHE_STORE and
+            BROADCAST_CONNECTION are forced for the same reason: the tests must not use the site's cache or server.
+            MULTIPLAYER_TEST_DATABASE (see tests/TestCase.php) replaces DB_DATABASE, for parallel checkouts.
+        -->
+        <env name="DB_CONNECTION" value="mysql" force="true"/>
+        <env name="DB_HOST" value="db"/>
+        <env name="DB_PORT" value="3306"/>
+        <env name="DB_DATABASE" value="multiplayer_test" force="true"/>
+        <env name="DB_USERNAME" value="db" force="true"/>
+        <env name="DB_PASSWORD" value="db" force="true"/>
+        <env name="CACHE_STORE" value="array" force="true"/>
+        <env name="SESSION_DRIVER" value="array"/>
+        <env name="QUEUE_CONNECTION" value="sync"/>
+        <env name="MAIL_MAILER" value="array"/>
+        <env name="BROADCAST_CONNECTION" value="log" force="true"/>
+        <!-- Craft writes project config YAML only when the app is not ephemeral. -->
+        <env name="CRAFT_EPHEMERAL" value="1"/>
+        <env name="CRAFT_EDITION" value="pro"/>
+    </php>
+</phpunit>

@@ -1,0 +1,12 @@
+# Files for development and tests: not in the release archive (git archive, Composer dist zips).
+# resources/js stays in the archive: it is the source of resources/dist.
+/.github export-ignore
+/docs export-ignore
+/tests export-ignore
+/CONTEXT.md export-ignore
+/CONTRIBUTING.md export-ignore
+/package.json export-ignore
+/package-lock.json export-ignore
+/phpunit.xml export-ignore
+/.gitignore export-ignore
+/.gitattributes export-ignore

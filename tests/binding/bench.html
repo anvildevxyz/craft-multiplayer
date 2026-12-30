@@ -1,0 +1,55 @@
+<!doctype html><html><head><meta charset="utf-8"></head>
+<body><div id="a"></div><div id="b"></div>
+<script type="module">
+// Binding time for each keystroke: bench.mjs runs it. A and B start with `size` paragraphs (lists
+// and a table in them, so the list post-fixer has work). A types `keys` characters into the middle paragraph;
+// after each keystroke, B gets A's update. Measured: the time of A's model change (the binding writes Yjs
+// in it) and the time of B's update (the binding writes the model).
+// bound = false: the same without the binding, for CKEditor's own time.
+import { ClassicEditor, Essentials, Paragraph, Bold, List, Table } from './ckeditor5.js';
+import { bind, Y } from './binding.bundle.js';
+
+const cfg = { licenseKey: 'GPL', plugins: [Essentials, Paragraph, Bold, List, Table], toolbar: [] };
+
+function content(size) {
+  const blocks = [];
+  for (let i = 0; i < size; i++) {
+    if (i % 10 === 3) blocks.push(`<ul><li><strong>Item ${i}</strong></li><li>Second ${i}</li></ul>`);
+    else if (i % 50 === 7) blocks.push(`<figure class="table"><table><tbody><tr><td>${i}</td><td>b</td></tr></tbody></table></figure>`);
+    else blocks.push(`<p>Paragraph ${i} with some <strong>bold</strong> text in it.</p>`);
+  }
+  return blocks.join('');
+}
+
+const median = (list) => [...list].sort((x, y) => x - y)[Math.floor(list.length / 2)];
+
+window.bench = async (size, keys, bound = true) => {
+  for (const id of ['a', 'b']) document.getElementById(id).innerHTML = '';
+  const ea = await ClassicEditor.create(document.getElementById('a').appendChild(document.createElement('div')), cfg);
+  const eb = await ClassicEditor.create(document.getElementById('b').appendChild(document.createElement('div')), cfg);
+  ea.setData(content(size));
+  const da = new Y.Doc(), db = new Y.Doc();
+  const ba = bound ? bind(ea, da.getXmlFragment('body')) : { destroy() {} };
+  Y.applyUpdate(db, Y.encodeStateAsUpdate(da), 'remote');
+  const bb = bound ? bind(eb, db.getXmlFragment('body'), { isLeader: () => false }) : { destroy() {} };
+  const queue = [];
+  da.on('update', (u, o) => { if (o !== 'remote') queue.push(u); });
+  const root = ea.model.document.getRoot();
+  const middle = root.getChild(Math.floor(root.childCount / 2));
+  const local = [], remote = [];
+  for (let k = 0; k < keys; k++) {
+    let t = performance.now();
+    ea.model.change((w) => w.insertText('x', w.createPositionAt(middle, 'end')));
+    await Promise.resolve();
+    local.push(performance.now() - t);
+    t = performance.now();
+    while (queue.length) Y.applyUpdate(db, queue.shift(), 'remote');
+    remote.push(performance.now() - t);
+  }
+  const same = ea.getData() === eb.getData();
+  ba.destroy(); bb.destroy();
+  await ea.destroy(); await eb.destroy();
+  return { size, local: median(local), remote: median(remote), same };
+};
+window.ready = true;
+</script></body></html>
