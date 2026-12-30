@@ -6,6 +6,12 @@ When you tag a release, change "Unreleased" in its heading to the date (YYYY-MM-
 What goes into an entry: see CONTRIBUTING.md, "Changes".
 -->
 
+## 1.0.0-beta.2 - 2026-12-30
+
+### Changed
+
+- The package metadata has the developer name of the Plugin Store account and a support e-mail address.
+
 ## 1.0.0-beta.1 - 2026-12-30
 
 ### Added

@@ -18,7 +18,7 @@
     ],
     "authors": [
         {
-            "name": "Anvil Dev",
+            "name": "anvildev",
             "homepage": "https://anvildev.xyz"
         }
     ],
@@ -56,12 +56,13 @@
         "changelogUrl": "https://raw.githubusercontent.com/anvildevxyz/craft-multiplayer/main/CHANGELOG.md",
         "documentationUrl": "https://github.com/anvildevxyz/craft-multiplayer/blob/main/README.md",
         "description": "Live co-editing for Craft CMS 6.",
-        "developer": "Anvil Dev",
+        "developer": "anvildev",
         "developerUrl": "https://anvildev.xyz"
     },
     "minimum-stability": "dev",
     "prefer-stable": true,
     "support": {
+        "email": "hello@anvildev.xyz",
         "issues": "https://github.com/anvildevxyz/craft-multiplayer/issues",
         "source": "https://github.com/anvildevxyz/craft-multiplayer",
         "docs": "https://github.com/anvildevxyz/craft-multiplayer/blob/main/README.md"
